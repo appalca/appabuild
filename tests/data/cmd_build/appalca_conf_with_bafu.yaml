@@ -1,0 +1,9 @@
+project_name: 'project_bafu'
+replace_bg: True
+databases:
+  bafu:
+    name: "bafu_2026"
+    ecospold2_datasets_path: './tests/data/cmd_build/background_datasets/mock_bafu'
+  foreground:
+    name: user_database
+    path: './tests/data/cmd_build/foreground_datasets'

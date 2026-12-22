@@ -1,0 +1,46 @@
+scope:
+  fu:
+    name: "bafu_uf"
+    database: "user_database"
+  methods:
+    - "EFV3_ACIDIFICATION"
+    - "EFV3_CLIMATE_CHANGE"
+    - "EFV3_ECOTOXICITY_FRESHWATER"
+    - "EFV3_PARTICULATE_MATTER_FORMATION"
+    - "EFV3_EUTROPHICATION_FRESHWATER"
+    - "EFV3_EUTROPHICATION_MARINE"
+    - "EFV3_EUTROPHICATION_TERRESTRIAL"
+    - "EFV3_HUMAN_TOXICITY_CARCINOGENIC"
+    - "EFV3_HUMAN_TOXICITY_NON_CARCINOGENIC"
+    - "EFV3_IONISING_RADIATION"
+    - "EFV3_LAND_USE"
+    - "EFV3_OZONE_DEPLETION"
+    - "EFV3_PHOTOCHEMICAL_OZONE_FORMATION"
+    - "EFV3_ENERGY_RESOURCES"
+    - "EFV3_MATERIAL_RESOURCES"
+model:
+    path: "."
+    name: "bafu_model"
+    compile: True
+    metadata:
+      author:
+        name: Maxime PERALTA
+        organization: CEA
+        mail: maxime.peralta@cea.fr
+      reviewer:
+        name: ""
+        organization: ""
+        mail: ""
+      report:
+        link: ""
+        description: ""
+        date: 21/01/2025
+        version: "2"
+        license: proprietary
+        appabuild_version: "0.3"
+    parameters:
+      - name: mock_param
+        default: 3.0
+        type: float
+        min: 1.0
+        max: 100.0

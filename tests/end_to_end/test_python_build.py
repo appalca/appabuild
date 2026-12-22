@@ -71,3 +71,16 @@ def test_build_wo_include_in_tree():
     assert scores["nvidia_ai_gpu_chip"] == pytest.approx(
         expected_scores["nvidia_ai_gpu_chip"]
     )
+
+
+def test_build_bafu():
+    appaconf_file = os.path.join(DATA_DIR, "cmd_build", "appalca_conf_with_bafu.yaml")
+    conf_file = os.path.join(DATA_DIR, "cmd_build", "bafu_lca_conf.yaml")
+    build(appaconf_file, conf_file)
+
+    model = ImpactModel.from_yaml("bafu_model.yaml")
+
+    # Check that the generated impact model can be run by Appa Run
+    scores = model.get_scores()
+    assert scores.scores["EFV3_ENERGY_RESOURCES"][0] == pytest.approx(1)
+    assert scores.scores["EFV3_ACIDIFICATION"][0] == pytest.approx(0.0130999991349876)

@@ -17,11 +17,17 @@ from appabuild.logger import log_validation_error, logger
 class DatabasesConfig(BaseModel):
     foreground: ForegroundDatabaseConfig
     ecoinvent: Optional[EcoInventDatabaseConfig] = None
+    bafu: Optional[BafuDatabaseConfig] = None
 
 
 class EcoInventDatabaseConfig(BaseModel):
     version: str
     system_model: str
+
+
+class BafuDatabaseConfig(BaseModel):
+    name: str
+    ecospold2_datasets_path: str
 
 
 class ForegroundDatabaseConfig(BaseModel):

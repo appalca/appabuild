@@ -1,0 +1,26 @@
+name: bafu_uf
+location: RER
+type: process
+unit: unit
+amount: 1
+parameters:
+- mock_param
+include_in_tree: True
+comment: ""
+exchanges:
+- database: user_database
+  name: mock exchange
+  type: technosphere
+  unit: kilowatt hour
+  amount: 1/mock_param #must be kWh
+  input:
+    database: bafu_2026
+    name: Propane,butane, burned in boiler condensing modulating 50kW
+    location: CH
+- database: user_database
+  name: mock exchange 2
+  type: technosphere
+  amount: 1
+  input:
+    database: impact_proxies
+    uuid: "('EF v3.0', 'energy resources: non-renewable', 'abiotic depletion potential (ADP): fossil fuels')_technosphere_proxy"
