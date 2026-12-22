@@ -10,6 +10,7 @@ import json
 import os
 import pkgutil
 import re
+from functools import partial
 from io import StringIO
 from pathlib import Path
 from typing import Optional
@@ -19,13 +20,19 @@ import bw2io as bi
 import lca_algebraic as lcaa
 import yaml
 from apparun.parameters import ImpactModelParams
-from lxml.etree import XMLSyntaxError
+from bw2io.strategies import (
+    assign_single_product_as_activity,
+    create_composite_code,
+    es2_assign_only_product_with_amount_as_reference_product,
+    link_biosphere_by_flow_uuid,
+    link_internal_technosphere_by_composite_code,
+)
 from pydantic_core import ValidationError
 
 from appabuild.database.bw_databases import BwDatabase
-from appabuild.database.serialized_data import SerializedActivity, SerializedExchange
+from appabuild.database.serialized_data import SerializedActivity
 from appabuild.database.user_database_elements import Activity, UserDatabaseContext
-from appabuild.exceptions import BwDatabaseError, SerializedDataError
+from appabuild.exceptions import SerializedDataError
 from appabuild.logger import log_validation_error, logger
 
 DATA_MODULE = "appabuild.data"
@@ -43,6 +50,7 @@ class Database:
         datasets.
         """
         self.name = name
+        self.biosphere_name = None
 
     def execute_at_startup(self) -> None:
         """
@@ -77,10 +85,10 @@ class ImpactProxiesDatabase(Database):
         self, biosphere_name: Optional[str] = None, replace: Optional[bool] = False
     ):
         Database.__init__(self, name="impact_proxies")
+        self.existing_biosphere = True if biosphere_name is not None else False
         self.biosphere_name = (
             biosphere_name if biosphere_name is not None else self.name
         )
-        self.with_ecoinvent = biosphere_name is not None
         self.replace = replace
 
     def execute_at_startup(self):
@@ -107,7 +115,7 @@ class ImpactProxiesDatabase(Database):
         bio_datasets = {}
         ei_bio_database = bd.Database(self.biosphere_name)
 
-        if not self.with_ecoinvent:
+        if not self.existing_biosphere:
             data = pkgutil.get_data(DATA_MODULE, "methods/ecoinvent_3.11_methods.csv")
             reader = csv.reader(StringIO(data.decode()), delimiter=";")
             for row in reader:
@@ -125,20 +133,24 @@ class ImpactProxiesDatabase(Database):
                     )
 
         for method in bd.methods:
+            method_name_without_db = (
+                method if len(method) == 3 else method[1:]
+            )  # first element of tuple is DB name except for EcoInvent 3.10 used for BAFU
+            logger.info(f"Adding proxies for method {method_name_without_db}")
             bio_dataset = {
-                "name": f"Impact proxy for {method[1:]}",
+                "name": f"Impact proxy for {method_name_without_db}",
                 "unit": "unit",
                 "exchanges": [],
                 "type": "emission",
             }
-            if not self.with_ecoinvent:
-                bio_datasets[self.name, f"{method[1:]}_proxy"] = bio_dataset
+            if not self.existing_biosphere:
+                bio_datasets[self.name, f"{method_name_without_db}_proxy"] = bio_dataset
             else:
-                bio_dataset["code"] = f"{method[1:]}_proxy"
+                bio_dataset["code"] = f"{method_name_without_db}_proxy"
                 bio_node = ei_bio_database.new_node(**bio_dataset)
                 bio_node.save()
-            tech_datasets[self.name, f"{method[1:]}_technosphere_proxy"] = {
-                "name": f"Technosphere proxy for {method[1:]}",
+            tech_datasets[self.name, f"{method_name_without_db}_technosphere_proxy"] = {
+                "name": f"Technosphere proxy for {method_name_without_db}",
                 "unit": "unit",
                 "location": "GLO",
                 "production amount": 1,
@@ -146,20 +158,26 @@ class ImpactProxiesDatabase(Database):
                     {
                         "type": "biosphere",
                         "amount": 1,
-                        "input": [self.biosphere_name, f"{method[1:]}_proxy"],
+                        "input": [
+                            self.biosphere_name,
+                            f"{method_name_without_db}_proxy",
+                        ],
                     }
                 ],
             }
-        if not self.with_ecoinvent:
+        if not self.existing_biosphere:
             proxy_tech_database.write({**bio_datasets, **tech_datasets})
         else:
             proxy_tech_database.write(tech_datasets)
         for method in bd.methods:
-            if self.with_ecoinvent:
+            method_name_without_db = method if len(method) == 3 else method[1:]
+            if self.existing_biosphere:
                 characterisation_factors = bd.Method(method).load()
             else:
                 characterisation_factors = []
-            biosphere_method_proxy_id = ei_bio_database.get(f"{method[1:]}_proxy").id
+            biosphere_method_proxy_id = ei_bio_database.get(
+                f"{method_name_without_db}_proxy"
+            ).id
             if (
                 len(
                     [
@@ -183,14 +201,15 @@ class EcoInventDatabase(Database):
         self.system_model = system_model
         self.replace = replace
         Database.__init__(self, f"ecoinvent-{self.version}-{self.system_model}")
+        self.biosphere_name = f"ecoinvent-{self.version}-biosphere"
 
     def execute_at_startup(self):
         super().execute_at_startup()
         if self.name not in bd.databases or self.replace:
             if self.name in bd.databases:
                 del bd.databases[self.name]
-            if f"ecoinvent-{self.version}-biosphere" in bd.databases:
-                del bd.databases[f"ecoinvent-{self.version}-biosphere"]
+            if self.biosphere_name in bd.databases:
+                del bd.databases[self.biosphere_name]
             if "impact_proxies" in bd.databases:
                 del bd.databases["impact_proxies"]
             method_names = [method for method in bd.methods]
@@ -213,6 +232,93 @@ class EcoInventDatabase(Database):
             biosphere_write_mode="replace",
             use_mp=False,
         )
+
+
+class BafuDatabase(Database):
+    """
+    Bafu database. EcoSpold2 datasets have to be generated separately, following steps 1,
+    2, 3 and 4 from https://github.com/Depart-de-Sentier/brightcon-2026-material/tree/main/hackathon/lca-lineage.
+    """
+
+    def __init__(
+        self, name: str, ecospold2_datasets_path: str, replace: Optional[bool] = False
+    ):
+        """
+        :param name: database name.
+        :param ecospold2_datasets_path: path to the directory containing ecospold2 datasets (.spold format).
+        Following the Brightcon 2026 hackathon tutorial, these datasets are located in
+        ROOT_PATH/data/processed/ecospold2-biosphere310/datasets.
+        """
+        Database.__init__(self, name)
+        self.replace = replace
+        self.ecospold2_datasets_path = Path(ecospold2_datasets_path)
+        self.biosphere_name = "ecoinvent-3.10-biosphere"
+
+    def execute_at_startup(self):
+        super().execute_at_startup()
+        if self.name not in bd.databases or self.replace:
+            if self.name in bd.databases:
+                del bd.databases[self.name]
+            if self.biosphere_name in bd.databases:
+                del bd.databases[self.biosphere_name]
+            if "impact_proxies" in bd.databases:
+                del bd.databases["impact_proxies"]
+            method_names = [method for method in bd.methods]
+            for method in method_names:
+                del bd.methods[method]
+            self.import_in_project()
+        else:
+            logger.info(
+                "Bafu and/or and biosphere already imported in project. Use the replace "
+                "flag if you want to import it again."
+            )
+
+    def import_in_project(self):
+        """
+        This method follows the implementation proposed in https://github.com/Depart-de-Sentier/brightcon-2026-material/tree/main/hackathon/lca-lineage
+        :return:
+        """
+        if not any(self.ecospold2_datasets_path.glob("*.spold")):
+            raise FileNotFoundError(
+                f"No exported EcoSpold 2 files found in {self.ecospold2_datasets_path}."
+            )
+
+        logger.info("Copying ecoinvent-3.10-biosphere.tar.gz project")
+        bi.install_project(
+            self.biosphere_name,
+            project_name=bd.projects.current,
+            projects_config={self.biosphere_name: "ecoinvent-3.10-biosphere.tar.gz"},
+            overwrite_existing=True,
+        )
+
+        logger.info(f"{len(bd.Database(self.biosphere_name))} biosphere flows created")
+
+        logger.info(f"Importing BAFU datasets from {self.ecospold2_datasets_path}...")
+        importer = bi.SingleOutputEcospold2Importer(
+            str(self.ecospold2_datasets_path),
+            self.name,
+            biosphere_database_name=self.biosphere_name,
+            use_mp=False,
+            add_product_information=False,
+        )
+        # Link the exported UUIDs while preserving the inventory and its uncertainty.
+        importer.strategies = [
+            es2_assign_only_product_with_amount_as_reference_product,
+            assign_single_product_as_activity,
+            create_composite_code,
+            partial(link_biosphere_by_flow_uuid, biosphere=self.biosphere_name),
+            link_internal_technosphere_by_composite_code,
+        ]
+        importer.apply_strategies()
+
+        # The XML retains signed amounts; stats_arrays also needs this sign flag.
+        for dataset in importer.data:
+            for exchange in dataset["exchanges"]:
+                if exchange.get("uncertainty type") == 2:  # Lognormal
+                    exchange["negative"] = exchange["amount"] < 0
+
+        importer.drop_unlinked(i_am_reckless=True)
+        importer.write_database()
 
 
 class ForegroundDatabase(Database):

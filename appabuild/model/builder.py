@@ -46,7 +46,9 @@ def to_bw_method(method_full_name: MethodFullName) -> Tuple[str, str, str]:
     :return: Brightway representation of the method.
     """
     matching_methods = [
-        method for method in bd.methods if method_full_name in str(method[1:])
+        method
+        for method in bd.methods
+        if method_full_name in str(method if len(method) == 3 else method[1:])
     ]
     try:
         if len(matching_methods) < 1:
